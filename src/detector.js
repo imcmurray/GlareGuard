@@ -9,6 +9,10 @@ const ATTACK_ALPHA = 0.15;       // EMA factor when luminance increases (smooth 
 const DECAY_ALPHA = 0.05;        // EMA factor when luminance decreases (slow release)
 const MODE_CHANGE_COOLDOWN = 15; // ~500ms cooldown on mode transitions
 const MAX_INTENSITY_STEP = 3;    // Cap intensity change per recommendation cycle
+const FILTER_CHANGE_COOLDOWN = 6;     // frames (~200ms) to wait after the applied filter changes
+const INTENSITY_CHANGE_TOLERANCE = 3; // intensity points; larger jumps trigger the cooldown
+const MAX_SAMPLE_DELTA = 40;          // max luma distance of a sample from the EMA
+const INVERT_MIN_DIVISOR = 0.1;       // darkInvert is not invertible near 50%
 
 /**
  * Check if the Screen Capture API is available.
@@ -19,11 +23,66 @@ export function isDetectorSupported() {
 }
 
 /**
+ * Invert the GlareGuard filter currently applied to the player to estimate the
+ * source video's luminance on the detector's 0–255 Rec.601 luma scale.
+ * Pure; no DOM access.
+ * @param {number} measured   luma measured from the capture (0–255 nominal)
+ * @param {string|null} mode  'simpleDim'|'darkInvert'|'nightRed'|'nightGreen'|null
+ * @param {number} intensity  0–100 (clamped like getModeConfig)
+ * @returns {number|null}     estimated source luma clamped to [0,255], or null if the sample can't be inverted
+ */
+export function estimateSourceLuminance(measured, mode, intensity) {
+  if (typeof measured !== 'number' || !Number.isFinite(measured)) return null;
+  const i = Number.isFinite(intensity) ? intensity : 0;
+  const t = Math.min(100, Math.max(0, i));
+  const a = t / 100;
+  const b = 1 - 0.95 * a;
+
+  let raw;
+  switch (mode) {
+    case 'simpleDim':
+      raw = t === 0 ? measured : measured / b;
+      break;
+    case 'darkInvert': {
+      if (t === 0) {
+        raw = measured;
+        break;
+      }
+      const div = 1 - 2 * a;
+      if (Math.abs(div) < INVERT_MIN_DIVISOR) return null;
+      raw = (measured - 255 * a) / div;
+      break;
+    }
+    case 'nightRed':
+      raw = measured / (0.299 * b);
+      break;
+    case 'nightGreen':
+      raw = measured / (0.587 * b);
+      break;
+    default:
+      raw = measured;
+  }
+  return Math.min(255, Math.max(0, raw));
+}
+
+/**
  * Initialize the brightness detector.
- * @param {{ onFilterRecommend: Function, onError: Function, onStatusChange: Function, threshold?: number }} callbacks
+ * @param {{
+ *   onFilterRecommend: Function,
+ *   onError: Function,
+ *   onStatusChange: Function,
+ *   threshold?: number,
+ *   getAppliedFilter?: () => ({ mode: string|null, intensity: number })
+ * }} options
  * @returns {{ start: Function, stop: Function, isActive: Function, destroy: Function, setThreshold: Function }}
  */
-export function initDetector({ onFilterRecommend, onError, onStatusChange, threshold: initialThreshold = 50 }) {
+export function initDetector({
+  onFilterRecommend,
+  onError,
+  onStatusChange,
+  threshold: initialThreshold = 50,
+  getAppliedFilter = () => ({ mode: null, intensity: 0 }),
+}) {
   let stream = null;
   let captureVideo = null;
   let canvas = null;
@@ -33,6 +92,7 @@ export function initDetector({ onFilterRecommend, onError, onStatusChange, thres
   let destroyed = false;
   let lastFrameTime = -1;
   let cooldown = 0;
+  let lastSeenFilter = null;
 
   // Configurable target brightness
   let threshold = initialThreshold;
@@ -64,6 +124,7 @@ export function initDetector({ onFilterRecommend, onError, onStatusChange, thres
     forceNextRecommendation = false;
     lastFrameTime = -1;
     cooldown = 0;
+    lastSeenFilter = null;
   }
 
   /**
@@ -171,9 +232,12 @@ export function initDetector({ onFilterRecommend, onError, onStatusChange, thres
       totalLuminance += 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
     }
 
-    // No compensation needed: tab capture (preferCurrentTab) returns the
-    // original video pixels before CSS filters are composited, so the raw
-    // luminance already reflects the true content brightness.
+    // The captured frames include GlareGuard's own CSS filters (verified with
+    // getDisplayMedia in Chromium; Firefox on Linux offers only window or
+    // monitor capture). So this returns the filtered (perceived) luma, and
+    // tick() inverts the currently applied filter via estimateSourceLuminance
+    // to avoid a feedback loop. This function itself still returns the raw
+    // measured average.
     return totalLuminance / pixelCount;
   }
 
@@ -218,6 +282,16 @@ export function initDetector({ onFilterRecommend, onError, onStatusChange, thres
     }
     lastFrameTime = captureVideo.currentTime;
 
+    // Detect filter changes from any source (detector, slider floor, mode
+    // switch) and wait out the propagation lag before trusting samples.
+    const applied = getAppliedFilter() || { mode: null, intensity: 0 };
+    if (lastSeenFilter &&
+        (applied.mode !== lastSeenFilter.mode ||
+         Math.abs(applied.intensity - lastSeenFilter.intensity) > INTENSITY_CHANGE_TOLERANCE)) {
+      cooldown = Math.max(cooldown, FILTER_CHANGE_COOLDOWN);
+    }
+    lastSeenFilter = { mode: applied.mode, intensity: applied.intensity };
+
     // Cooldown: skip sampling while CSS filter propagates through capture pipeline
     if (cooldown > 0) {
       cooldown--;
@@ -225,11 +299,30 @@ export function initDetector({ onFilterRecommend, onError, onStatusChange, thres
       return;
     }
 
-    const luminance = sampleBrightness();
-    if (luminance === null) {
+    const measured = sampleBrightness();
+    if (measured === null) {
       onStatusChange('active:--');
       rafId = requestAnimationFrame(tick);
       return;
+    }
+
+    // Compensate for the filter currently applied (falsy => identity).
+    const f = getAppliedFilter() || { mode: null, intensity: 0 };
+    let luminance = estimateSourceLuminance(measured, f.mode, f.intensity);
+    if (luminance === null) {
+      // Not invertible (e.g. darkInvert near 50%): skip silently.
+      rafId = requestAnimationFrame(tick);
+      return;
+    }
+
+    // Swing limit: at high intensity the inversion gain is large (20x for
+    // simpleDim, ~67x for nightRed), so capture noise yields big outliers.
+    // Clamp each sample to within MAX_SAMPLE_DELTA of the EMA (the first
+    // sample is unlimited). With ATTACK_ALPHA 0.15 this caps one frame's EMA
+    // move at ~6 luma units while still tracking real scene changes.
+    if (smoothLuminance >= 0) {
+      luminance = Math.min(smoothLuminance + MAX_SAMPLE_DELTA,
+        Math.max(smoothLuminance - MAX_SAMPLE_DELTA, luminance));
     }
 
     // Update EMA with asymmetric attack/decay

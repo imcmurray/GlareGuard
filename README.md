@@ -2,7 +2,7 @@
 
 **Easy on the eyes.**
 
-Paste a YouTube URL, pick a filter, and watch comfortably. GlareGuard is a lightweight web app that dims and tints YouTube videos to reduce eye strain — no accounts, no tracking, nothing leaves your browser.
+Paste a YouTube URL, pick a filter, and watch comfortably. GlareGuard is a lightweight web app that dims and tints YouTube videos to reduce eye strain — no accounts, no analytics, no tracking by GlareGuard. Videos stream from YouTube's embedded player.
 
 ## Find Your Comfort Zone
 
@@ -47,13 +47,13 @@ Green monochrome with the same dark-vision benefits and a tactical feel.
 
 Your viewing habits are none of our business.
 
-- ✅ Zero tracking
-- ✅ Zero analytics
-- ✅ Zero cookies
+- ✅ No tracking or analytics in GlareGuard
+- ✅ GlareGuard itself sets no cookies. The embedded YouTube player sets YouTube's own cookies and is subject to YouTube's privacy policy (YouTube Premium in embeds relies on them)
 - ✅ No external APIs beyond the YouTube embed
 - ✅ All brightness detection processed locally
 - ✅ Settings stored in localStorage only
 - ✅ No accounts, no signups
+- ℹ️ Firefox's Enhanced Tracking Protection can make YouTube Premium members see ads in the embed; GlareGuard shows a hint when this applies
 
 ## Get Started
 

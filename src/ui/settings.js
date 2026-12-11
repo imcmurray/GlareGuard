@@ -72,6 +72,7 @@ export function initSettings(container) {
   if (isDetectorSupported()) {
     detector = initDetector({
       threshold: darknessToThreshold(settings.intensity),
+      getAppliedFilter: getActiveFilter,
       onFilterRecommend(rec) {
         // Detector controls intensity; always respect the user's chosen mode.
         // Slider value acts as a minimum floor — auto-detect can push higher
