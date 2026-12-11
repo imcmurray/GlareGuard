@@ -6,7 +6,8 @@
  * YouTube IFrame API is replaced by a deterministic fake, so no network
  * access to YouTube is needed.
  *
- *   node tools/ui_smoke.mjs            # test the current directory
+ *   node tools/ui_smoke.mjs                      # Chromium + Firefox
+ *   node tools/ui_smoke.mjs --browser firefox    # one engine
  *   npm run test:ui
  *
  * The app under test is process.cwd(). Playwright and Vite are resolved from
@@ -17,14 +18,31 @@
  * non-zero if any check fails.
  */
 import { createServer } from 'vite';
-import { chromium } from 'playwright';
+import { chromium, firefox } from 'playwright';
+import { spawnSync } from 'node:child_process';
 import { mkdirSync, existsSync } from 'node:fs';
 import { resolve, join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+// With no --browser flag, re-run this script once per engine and combine the results.
+const argIdx = process.argv.indexOf('--browser');
+const ENGINE = argIdx > -1 ? process.argv[argIdx + 1] : null;
+if (!ENGINE) {
+  let worst = 0;
+  for (const engine of ['chromium', 'firefox']) {
+    const r = spawnSync(process.execPath, [fileURLToPath(import.meta.url), '--browser', engine], { stdio: 'inherit' });
+    worst = Math.max(worst, r.status ?? 2);
+  }
+  process.exit(worst);
+}
+if (!['chromium', 'firefox'].includes(ENGINE)) {
+  console.error(`ui_smoke: unknown --browser ${ENGINE} (chromium|firefox)`);
+  process.exit(64);
+}
+
 const APP = process.cwd();
 const BASE = '/GlareGuard/';
-const SHOTS = process.env.DEVTEAM_SHOTS || join(dirname(fileURLToPath(import.meta.url)), '.shots');
+const SHOTS = join(process.env.DEVTEAM_SHOTS || join(dirname(fileURLToPath(import.meta.url)), '.shots'), ENGINE);
 mkdirSync(SHOTS, { recursive: true });
 
 if (!existsSync(join(APP, 'src', 'index.html'))) {
@@ -45,6 +63,7 @@ const FAKE_YT = `
       iframe.id = id;
       iframe.src = 'about:blank';
       iframe.setAttribute('data-fake-yt', '');
+      iframe.style.background = '#ffffff';
       el.replaceWith(iframe);
       this._opts = opts; this._id = opts.videoId; this._t = 0; this._d = 300;
       window.__yt = this;
@@ -96,7 +115,7 @@ await server.listen();
 const origin = server.resolvedUrls.local[0].replace(/\/GlareGuard\/?$/, '').replace(/\/$/, '');
 const URL_ROOT = origin + BASE;
 
-const browser = await chromium.launch();
+const browser = await (ENGINE === 'firefox' ? firefox : chromium).launch();
 // Hard ceiling so a broken build can never hang the /devteam gate.
 const watchdog = setTimeout(() => { console.error('ui_smoke: timed out after 120s'); process.exit(3); }, 120_000);
 watchdog.unref();
@@ -125,10 +144,24 @@ async function newPage({ viewport = { width: 1280, height: 800 }, storage, userA
   return page;
 }
 const iframeFilter = page => page.$eval('#player-wrapper iframe', f => f.style.filter);
+/** Average RGB of the centre of the player iframe as rendered (filters included). */
+async function iframeRGB(page) {
+  await page.waitForTimeout(450); // let the CSS filter transition finish
+  const png = await page.locator('#player-wrapper iframe').screenshot();
+  return page.evaluate(async (b64) => {
+    const img = new Image(); img.src = 'data:image/png;base64,' + b64; await img.decode();
+    const c = document.createElement('canvas'); c.width = img.width; c.height = img.height;
+    const x = c.getContext('2d'); x.drawImage(img, 0, 0);
+    // sample the centre 20% so borders/rounded corners don't skew the average
+    const d = x.getImageData(c.width * 0.4, c.height * 0.4, Math.max(1, c.width * 0.2), Math.max(1, c.height * 0.2)).data; let r = 0, g = 0, bl = 0;
+    for (let i = 0; i < d.length; i += 4) { r += d[i]; g += d[i + 1]; bl += d[i + 2]; }
+    const n = d.length / 4; return [r / n, g / n, bl / n].map(Math.round);
+  }, png.toString('base64'));
+}
 const shot = (page, name) => page.screenshot({ path: join(SHOTS, `${name}.png`), fullPage: true });
 
 try {
-  console.log(`GlareGuard UI smoke — ${APP}\n  server ${URL_ROOT}\n  shots  ${SHOTS}\n`);
+  console.log(`GlareGuard UI smoke [${ENGINE}] — ${APP}\n  server ${URL_ROOT}\n  shots  ${SHOTS}\n`);
 
   // --- Landing + URL validation ---
   {
@@ -164,7 +197,18 @@ try {
       await page.waitForFunction(() => document.querySelector('#player-wrapper iframe')?.style.filter.includes('brightness'), null, { timeout: 2000 });
     });
 
+    await check('simple dim actually darkens rendered pixels (neutral grey)', async () => {
+      const [r, g, b] = await iframeRGB(page);
+      assert(r < 200 && r > 60 && Math.abs(r - g) < 12 && Math.abs(g - b) < 12, `rgb(${r},${g},${b})`);
+      console.log(`      simple dim rgb(${r},${g},${b})`);
+    });
+
     await page.click('.mode-btn[data-mode="nightRed"]');
+    await check('night red renders red-only pixels (SVG filter works on iframe)', async () => {
+      const [r, g, b] = await iframeRGB(page);
+      assert(r > 60 && g < 25 && b < 25, `rgb(${r},${g},${b})`);
+      console.log(`      night red rgb(${r},${g},${b})`);
+    });
     await check('mode switch applies night-red SVG filter to iframe', async () => {
       const f = await iframeFilter(page);
       assert(f.includes('#gg-night-red'), `iframe filter was "${f}"`);
@@ -230,10 +274,11 @@ try {
     });
     await page.context().close();
 
-    const chrome = await newPage();
+    const CHROME_UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36';
+    const chrome = await newPage({ userAgent: CHROME_UA });
     await chrome.goto(`${URL_ROOT}?v=${VID}`);
     await chrome.waitForSelector('#player-wrapper iframe[data-fake-yt]');
-    await check('Premium hint not shown on Chromium', async () => {
+    await check('Premium hint not shown for a Chrome UA', async () => {
       assert(await chrome.locator('.premium-hint').count() === 0, 'hint shown on non-Firefox');
     });
     await chrome.context().close();
@@ -275,6 +320,43 @@ try {
     await page.context().close();
   }
 
+  // --- PWA manifest + install icons ---
+  {
+    const page = await newPage();
+    await page.goto(URL_ROOT);
+    await check('manifest has PNG 192 + 512 "any" icons and a separate PNG "maskable" icon, all loading', async () => {
+      const res = await page.evaluate(async () => {
+        const href = document.querySelector('link[rel="manifest"]')?.href;
+        if (!href) return { err: 'no <link rel=manifest>' };
+        const m = await (await fetch(href)).json();
+        const icons = await Promise.all((m.icons || []).map(async i => {
+          const r = await fetch(new URL(i.src, href));
+          return { ...i, ok: r.ok, ct: r.headers.get('content-type') || '' };
+        }));
+        return { icons };
+      });
+      assert(!res.err, res.err);
+      const bad = res.icons.filter(i => !i.ok);
+      assert(!bad.length, `icons not loading: ${bad.map(i => i.src).join(', ')}`);
+      const png = (size, purpose) => res.icons.some(i => i.type === 'image/png' && i.ct.includes('png')
+        && i.sizes.split(/\s+/).includes(size) && (i.purpose || 'any').split(/\s+/).includes(purpose));
+      assert(png('192x192', 'any') && png('512x512', 'any'), 'missing PNG 192/512 any icon');
+      assert(png('512x512', 'maskable'), 'missing PNG 512 maskable icon');
+      assert(!res.icons.some(i => /\bany\b/.test(i.purpose || '') && /\bmaskable\b/.test(i.purpose || '')),
+        'an icon is marked both "any" and "maskable"');
+    });
+    await check('apple-touch-icon is a loading PNG', async () => {
+      const r = await page.evaluate(async () => {
+        const href = document.querySelector('link[rel="apple-touch-icon"]')?.href;
+        if (!href) return 'missing';
+        const res = await fetch(href);
+        return res.ok && (res.headers.get('content-type') || '').includes('png') ? 'ok' : `bad ${res.status} ${res.headers.get('content-type')}`;
+      });
+      assert(r === 'ok', `apple-touch-icon: ${r}`);
+    });
+    await page.context().close();
+  }
+
   // --- Service worker precache under the /GlareGuard/ base ---
   {
     const ctx = await browser.newContext();
@@ -308,6 +390,6 @@ try {
 }
 
 const failed = results.filter(r => !r.ok);
-console.log(`\n${results.length - failed.length}/${results.length} checks passed`);
+console.log(`\n[${ENGINE}] ${results.length - failed.length}/${results.length} checks passed\n`);
 if (failed.length) exitCode = exitCode || 1;
 process.exit(exitCode);
