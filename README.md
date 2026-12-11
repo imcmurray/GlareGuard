@@ -81,6 +81,7 @@ npm run dev          # Start Vite dev server
 npm run build        # Production build to dist/
 npm run preview      # Preview production build locally
 npm test             # Run unit tests
+npm run test:ui      # Headless browser smoke test (needs: npx playwright install chromium-headless-shell)
 ```
 
 ### Project Structure
