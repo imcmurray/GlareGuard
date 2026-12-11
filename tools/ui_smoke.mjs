@@ -102,8 +102,8 @@ const watchdog = setTimeout(() => { console.error('ui_smoke: timed out after 120
 watchdog.unref();
 let exitCode = 0;
 
-async function newPage({ viewport = { width: 1280, height: 800 }, storage } = {}) {
-  const ctx = await browser.newContext({ viewport, serviceWorkers: 'block' });
+async function newPage({ viewport = { width: 1280, height: 800 }, storage, userAgent } = {}) {
+  const ctx = await browser.newContext({ viewport, serviceWorkers: 'block', ...(userAgent && { userAgent }) });
   await ctx.route('https://www.youtube.com/iframe_api', r =>
     r.fulfill({ status: 200, contentType: 'text/javascript', body: FAKE_YT }));
   // Block any other real YouTube traffic so the run stays hermetic.
@@ -210,6 +210,33 @@ try {
       await page.waitForFunction(() => document.querySelector('#intensity-slider')?.value === '30', null, { timeout: 2000 });
     });
     await page.context().close();
+  }
+
+  // --- Firefox Premium hint ---
+  {
+    const FF = 'Mozilla/5.0 (X11; Linux x86_64; rv:146.0) Gecko/20100101 Firefox/146.0';
+    const page = await newPage({ userAgent: FF, viewport: { width: 375, height: 640 } });
+    await page.goto(`${URL_ROOT}?v=${VID}`);
+    await page.waitForSelector('#player-wrapper iframe[data-fake-yt]');
+    await check('Firefox UA shows Premium hint below settings', async () => {
+      assert(await page.isVisible('.premium-hint'), 'hint not visible');
+    });
+    await shot(page, '06-premium-hint-firefox-mobile');
+    await page.click('.premium-hint-dismiss');
+    await page.reload();
+    await page.waitForSelector('#player-wrapper iframe[data-fake-yt]');
+    await check('Premium hint stays dismissed after reload', async () => {
+      assert(await page.locator('.premium-hint').count() === 0, 'hint came back');
+    });
+    await page.context().close();
+
+    const chrome = await newPage();
+    await chrome.goto(`${URL_ROOT}?v=${VID}`);
+    await chrome.waitForSelector('#player-wrapper iframe[data-fake-yt]');
+    await check('Premium hint not shown on Chromium', async () => {
+      assert(await chrome.locator('.premium-hint').count() === 0, 'hint shown on non-Firefox');
+    });
+    await chrome.context().close();
   }
 
   // --- End screen, desktop + mobile ---

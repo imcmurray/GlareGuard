@@ -75,6 +75,7 @@ main {
 .site-header,
 .hero,
 .settings-container,
+.premium-hint-container,
 .site-footer,
 .install-btn {
   filter: var(--ui-filter, none);
@@ -336,6 +337,55 @@ main {
 .settings-container:focus-within {
   opacity: 1;
   transition: opacity 0.15s ease;
+}
+
+.premium-hint-container {
+  width: 100%;
+  max-width: 600px;
+}
+
+.premium-hint-container:empty {
+  display: none;
+}
+
+.premium-hint {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.75rem;
+  padding: 0.75rem 1rem;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius);
+  color: var(--text-secondary);
+  font-size: 0.85rem;
+  line-height: 1.45;
+}
+
+.premium-hint strong {
+  color: var(--text-primary);
+}
+
+.premium-hint-dismiss {
+  flex-shrink: 0;
+  padding: 0.35rem 0.75rem;
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  color: var(--text-primary);
+  font: inherit;
+  cursor: pointer;
+}
+
+.premium-hint-dismiss:hover,
+.premium-hint-dismiss:focus-visible {
+  border-color: var(--accent);
+}
+
+@media (max-width: 480px) {
+  .premium-hint {
+    flex-direction: column;
+  }
 }
 
 .settings-panel {

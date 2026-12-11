@@ -2,6 +2,7 @@ import { loadYouTubeAPI, loadVideo } from './player.js';
 import { extractVideoId, parseIntensityParam } from './utils/url.js';
 import { INVALID_URL_MESSAGE, playerErrorMessage } from './utils/errors.js';
 import { initSettings } from './ui/settings.js';
+import { initPremiumHint } from './ui/premium-hint.js';
 import { initOverlaySync } from './utils/resize.js';
 import { loadSettings } from './utils/storage.js';
 
@@ -20,6 +21,7 @@ function showPlayer() {
 
   if (!settingsAPI) {
     settingsAPI = initSettings(settingsContainer);
+    initPremiumHint(document.getElementById('premium-hint-container'));
   }
 
   if (!cleanupResize) {
