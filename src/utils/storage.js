@@ -1,8 +1,8 @@
 const STORAGE_KEY = 'glareguard-settings';
 
-const VALID_MODES = ['simpleDim', 'darkInvert', 'nightRed', 'nightGreen'];
+export const VALID_MODES = ['simpleDim', 'darkInvert', 'nightRed', 'nightGreen'];
 
-const DEFAULTS = { intensity: 50, mode: 'simpleDim', autoDetect: false };
+export const DEFAULTS = { intensity: 50, mode: 'simpleDim', autoDetect: false };
 
 /** Map old mode names to new ones for seamless migration. */
 const MIGRATION_MAP = {
@@ -43,7 +43,9 @@ export function loadSettings() {
     }
 
     return {
-      intensity: typeof parsed.intensity === 'number' ? parsed.intensity : DEFAULTS.intensity,
+      intensity: Number.isFinite(parsed.intensity)
+        ? Math.min(100, Math.max(0, parsed.intensity))
+        : DEFAULTS.intensity,
       mode: VALID_MODES.includes(mode) ? mode : DEFAULTS.mode,
       autoDetect: typeof parsed.autoDetect === 'boolean' ? parsed.autoDetect : DEFAULTS.autoDetect,
     };

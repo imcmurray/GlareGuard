@@ -1,9 +1,6 @@
-import { applyFilter } from '../processor.js';
-import { saveSettings, loadSettings } from '../utils/storage.js';
+import { applyFilter, getActiveFilter } from '../processor.js';
+import { saveSettings, loadSettings, VALID_MODES } from '../utils/storage.js';
 import { initDetector, isDetectorSupported } from '../detector.js';
-
-const VALID_MODES = ['simpleDim', 'darkInvert', 'nightRed', 'nightGreen'];
-const DEFAULTS = { intensity: 50, mode: 'simpleDim', autoDetect: false };
 
 /** Map Darkness slider (0–100%) to luminance threshold (200–10). */
 function darknessToThreshold(intensity) {
@@ -24,6 +21,8 @@ const MODE_HINTS = {
  */
 export function initSettings(container) {
   let settings = loadSettings();
+  // Screen capture needs a user gesture, so auto-detect always starts off.
+  settings.autoDetect = false;
 
   // Render panel HTML
   container.innerHTML = `
@@ -183,12 +182,20 @@ export function initSettings(container) {
   // Initial state
   applyFilter(settings.mode, settings.intensity);
 
+  // The YouTube iframe doesn't exist yet at init; re-apply once it does.
+  function onPlayerReady() {
+    const { mode, intensity } = getActiveFilter();
+    if (mode) applyFilter(mode, intensity);
+  }
+  document.addEventListener('glareguard:playerready', onPlayerReady);
+
   // Public API
   return {
     getSettings() {
       return { ...settings };
     },
     setIntensity(n) {
+      if (!Number.isFinite(n)) return;
       settings.intensity = Math.max(0, Math.min(100, n));
       updateSliderUI();
       emitChange();
@@ -201,6 +208,7 @@ export function initSettings(container) {
       emitChange();
     },
     destroy() {
+      document.removeEventListener('glareguard:playerready', onPlayerReady);
       slider.removeEventListener('input', onSliderInput);
       container.querySelector('.mode-selector').removeEventListener('click', onModeClick);
       if (autoDetectToggle) autoDetectToggle.removeEventListener('change', onAutoDetectChange);

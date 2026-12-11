@@ -1,11 +1,13 @@
 import { loadYouTubeAPI, loadVideo } from './player.js';
-import { extractVideoId } from './utils/url.js';
+import { extractVideoId, parseIntensityParam } from './utils/url.js';
+import { INVALID_URL_MESSAGE, playerErrorMessage } from './utils/errors.js';
 import { initSettings } from './ui/settings.js';
 import { initOverlaySync } from './utils/resize.js';
 import { loadSettings } from './utils/storage.js';
 
 const form = document.getElementById('url-form');
 const input = document.getElementById('url-input');
+const urlError = document.getElementById('url-error');
 const playerSection = document.getElementById('player-section');
 const settingsContainer = document.getElementById('settings-container');
 
@@ -30,6 +32,7 @@ async function handleVideo(rawInput) {
   const videoId = extractVideoId(rawInput);
   if (!videoId) return;
 
+  urlError.textContent = '';
   showPlayer();
 
   await loadYouTubeAPI();
@@ -48,7 +51,16 @@ async function handleVideo(rawInput) {
 // Form submission
 form.addEventListener('submit', (e) => {
   e.preventDefault();
+  if (!extractVideoId(input.value)) {
+    urlError.textContent = INVALID_URL_MESSAGE;
+    return;
+  }
   handleVideo(input.value);
+});
+
+// Player errors (embedding disabled, video removed, etc.)
+document.addEventListener('glareguard:playererror', (e) => {
+  urlError.textContent = playerErrorMessage(e.detail?.code);
 });
 
 // Check URL params on load
@@ -56,15 +68,19 @@ const params = new URLSearchParams(window.location.search);
 const urlVideoId = params.get('v');
 if (urlVideoId) {
   input.value = urlVideoId;
-  handleVideo(urlVideoId);
+  if (extractVideoId(urlVideoId)) {
+    handleVideo(urlVideoId);
+  } else {
+    urlError.textContent = INVALID_URL_MESSAGE;
+  }
 }
 
-// Apply intensity from URL param if present
-const urlIntensity = params.get('intensity');
+// Apply intensity from URL param if present and valid
+const urlIntensity = parseIntensityParam(params.get('intensity'));
 if (urlIntensity !== null) {
   document.addEventListener('glareguard:playerready', () => {
     if (settingsAPI) {
-      settingsAPI.setIntensity(Number(urlIntensity));
+      settingsAPI.setIntensity(urlIntensity);
     }
   }, { once: true });
 }
@@ -98,6 +114,7 @@ function showEndScreen() {
       <input type="text" class="end-screen-input" placeholder="Paste a YouTube URL..." autocomplete="off">
       <button type="submit" class="end-screen-go">Watch</button>
     </form>
+    <p class="form-error end-screen-error" role="alert"></p>
   `;
   overlay.appendChild(endScreen);
 
@@ -110,11 +127,13 @@ function showEndScreen() {
   endScreen.querySelector('.end-screen-form').addEventListener('submit', (e) => {
     e.preventDefault();
     const val = endScreen.querySelector('.end-screen-input').value.trim();
-    if (val) {
-      hideEndScreen();
-      input.value = val;
-      handleVideo(val);
+    if (!extractVideoId(val)) {
+      endScreen.querySelector('.end-screen-error').textContent = INVALID_URL_MESSAGE;
+      return;
     }
+    hideEndScreen();
+    input.value = val;
+    handleVideo(val);
   });
 }
 

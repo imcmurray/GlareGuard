@@ -1,21 +1,11 @@
-const CACHE_NAME = 'glareguard-v1';
+const CACHE_NAME = 'glareguard-v2';
 
+// Resolved against the service worker script URL, so these follow the
+// deploy base path (e.g. /GlareGuard/).
 const PRECACHE_URLS = [
-  '/',
-  '/index.html',
+  './',
+  './index.html',
 ];
-
-// Domains to never cache
-const EXTERNAL_DOMAINS = [
-  'youtube.com',
-  'googleapis.com',
-  'googlevideo.com',
-  'ytimg.com',
-];
-
-function isExternal(url) {
-  return EXTERNAL_DOMAINS.some(domain => url.includes(domain));
-}
 
 // Install: precache app shell
 self.addEventListener('install', (event) => {
@@ -39,30 +29,60 @@ self.addEventListener('activate', (event) => {
   );
 });
 
-// Fetch: cache-first for local assets, network-only for external
+function isCacheable(response) {
+  return !!response && response.status === 200 && response.type === 'basic';
+}
+
+function cachePut(event, request, response) {
+  const write = caches.open(CACHE_NAME)
+    .then(cache => cache.put(request, response))
+    .catch(() => {});
+  if (typeof event.waitUntil === 'function') event.waitUntil(write);
+}
+
+// Cache-first: hashed build assets under /assets/
+function cacheFirst(event, request) {
+  return caches.match(request).then(cached => {
+    if (cached) return cached;
+    return fetch(request).then(response => {
+      if (isCacheable(response)) cachePut(event, request, response.clone());
+      return response;
+    });
+  });
+}
+
+// Network-first: everything else, with offline fallback to the cache
+function networkFirst(event, request) {
+  return fetch(request).then(
+    response => {
+      if (isCacheable(response)) cachePut(event, request, response.clone());
+      return response;
+    },
+    async (err) => {
+      let cached = await caches.match(request);
+      if (!cached && request.mode === 'navigate') {
+        cached = await caches.match(request, { ignoreSearch: true })
+          || await caches.match('./index.html');
+      }
+      if (cached) return cached;
+      throw err;
+    }
+  );
+}
+
 self.addEventListener('fetch', (event) => {
   const { request } = event;
 
   // Skip non-GET requests
   if (request.method !== 'GET') return;
 
-  // Network-only for external resources
-  if (isExternal(request.url)) return;
+  // Only handle same-origin requests
+  const url = new URL(request.url);
+  if (url.origin !== self.location.origin) return;
 
-  event.respondWith(
-    caches.match(request).then(cached => {
-      if (cached) return cached;
-
-      return fetch(request).then(response => {
-        // Only cache successful same-origin responses
-        if (!response || response.status !== 200 || response.type !== 'basic') {
-          return response;
-        }
-
-        const clone = response.clone();
-        caches.open(CACHE_NAME).then(cache => cache.put(request, clone));
-        return response;
-      });
-    })
-  );
+  if (url.pathname.includes('/assets/')) {
+    event.respondWith(cacheFirst(event, request));
+  } else {
+    event.respondWith(networkFirst(event, request));
+  }
 });

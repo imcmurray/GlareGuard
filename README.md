@@ -80,6 +80,7 @@ npm install          # Install dependencies
 npm run dev          # Start Vite dev server
 npm run build        # Production build to dist/
 npm run preview      # Preview production build locally
+npm test             # Run unit tests
 ```
 
 ### Project Structure

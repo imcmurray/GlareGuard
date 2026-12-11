@@ -110,6 +110,8 @@ main {
 /* ===== Hero / URL Input ===== */
 .hero {
   display: flex;
+  flex-direction: column;
+  align-items: center;
   justify-content: center;
   padding: 2rem 1rem;
   opacity: 0.3;
@@ -117,9 +119,44 @@ main {
 }
 
 .hero:hover,
-.hero:focus-within {
+.hero:focus-within,
+.hero:has(.form-error:not(:empty)) {
   opacity: 1;
   transition: opacity 0.15s ease;
+}
+
+/* ===== Inline form errors ===== */
+.form-error {
+  color: #f44336;
+  font-size: 0.9rem;
+  line-height: 1.4;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.form-error:empty {
+  display: none;
+}
+
+.hero .form-error {
+  width: 100%;
+  max-width: 600px;
+  margin-top: 0.75rem;
+}
+
+@media (prefers-color-scheme: light) {
+  .hero .form-error {
+    color: #c62828;
+  }
+}
+
+.end-screen-error {
+  width: 80%;
+  max-width: 480px;
+  padding: 0.4rem 0.6rem;
+  color: #ff8a80;
+  background: rgba(0, 0, 0, 0.5);
+  border-radius: var(--radius);
 }
 
 .url-form {
