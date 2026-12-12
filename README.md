@@ -35,7 +35,7 @@ Green monochrome with the same dark-vision benefits and a tactical feel.
 
 **Smart**
 - Auto-detect brightness adjusts filters to content (experimental, requires screen sharing)
-- Shareable URLs preserve video and intensity settings
+- Shareable URLs preserve video, intensity, and filter mode (`?mode=`) settings
 - Accepts all YouTube URL formats: watch, youtu.be, embed, shorts, and bare IDs
 
 **Accessible**

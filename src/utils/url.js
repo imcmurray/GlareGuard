@@ -1,3 +1,5 @@
+import { VALID_MODES } from './storage.js';
+
 const ID_RE = /^[A-Za-z0-9_-]{11}$/;
 const YOUTUBE_HOSTS = ['youtube.com', 'm.youtube.com', 'music.youtube.com', 'youtube-nocookie.com'];
 
@@ -52,4 +54,40 @@ export function parseIntensityParam(raw) {
   if (typeof raw !== 'string' || !/^\d{1,3}$/.test(raw)) return null;
   const n = Number(raw);
   return n <= 100 ? n : null;
+}
+
+/**
+ * Parse the ?mode= query value.
+ * Returns raw if it is exactly one of VALID_MODES (case-sensitive), else null.
+ */
+export function parseModeParam(raw) {
+  return VALID_MODES.includes(raw) ? raw : null;
+}
+
+/**
+ * Copy `searchParams` and set intensity/mode from settings, leaving defaults
+ * (intensity 50, mode simpleDim) out. Does not mutate the input.
+ * @param {URLSearchParams|string} searchParams
+ * @param {{ intensity: number, mode: string }} settings
+ * @returns {URLSearchParams}
+ */
+export function buildShareParams(searchParams, { intensity, mode }) {
+  const params = new URLSearchParams(searchParams);
+
+  const n = Number.isFinite(intensity)
+    ? Math.min(100, Math.max(0, Math.round(intensity)))
+    : null;
+  if (n === null || n === 50) {
+    params.delete('intensity');
+  } else {
+    params.set('intensity', String(n));
+  }
+
+  if (parseModeParam(mode) !== null && mode !== 'simpleDim') {
+    params.set('mode', mode);
+  } else {
+    params.delete('mode');
+  }
+
+  return params;
 }

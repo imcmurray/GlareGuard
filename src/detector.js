@@ -1,7 +1,7 @@
 /**
  * Brightness detection engine using Screen Capture API.
- * Samples the player region and recommends optimal filter mode + intensity
- * to hold perceived brightness near the user's target.
+ * Samples the player region and recommends the intensity, for the user's chosen
+ * filter mode, that holds perceived brightness near the user's target.
  */
 
 const SAMPLE_SIZE = 8;
@@ -63,6 +63,31 @@ export function estimateSourceLuminance(measured, mode, intensity) {
       raw = measured;
   }
   return Math.min(255, Math.max(0, raw));
+}
+
+/**
+ * Intensity (integer 0–100) at which `mode`'s output luma best matches `target`.
+ * Pure. Same forward model as estimateSourceLuminance / getModeConfig.
+ * @param {number} sourceL  estimated source luma, 0–255 scale
+ * @param {number} target   desired perceived luma, 0–255 scale
+ * @param {string|null|undefined} mode  'simpleDim'|'darkInvert'|'nightRed'|'nightGreen'; anything else => simpleDim
+ * @returns {number} integer in [0, 100]
+ */
+export function recommendIntensity(sourceL, target, mode) {
+  if (!Number.isFinite(sourceL) || !Number.isFinite(target)) return 0;
+
+  let t;
+  if (mode === 'darkInvert') {
+    // Inverting only darkens sources brighter than mid-grey.
+    if (sourceL <= 127.5 || target >= sourceL) return 0;
+    t = (target - sourceL) / (255 - 2 * sourceL) * 100;
+  } else {
+    const k = mode === 'nightRed' ? 0.299 : mode === 'nightGreen' ? 0.587 : 1;
+    const full = k * sourceL; // output luma at intensity 0
+    if (full <= target) return 0;
+    t = (1 - target / full) / 0.95 * 100;
+  }
+  return Math.min(100, Math.max(0, Math.round(t)));
 }
 
 /**
@@ -137,7 +162,8 @@ export function stepSample(state, applied, measure) {
  *   onError: Function,
  *   onStatusChange: Function,
  *   threshold?: number,
- *   getAppliedFilter?: () => ({ mode: string|null, intensity: number })
+ *   getAppliedFilter?: () => ({ mode: string|null, intensity: number }),
+ *   getMode?: () => string
  * }} options
  * @returns {{ start: Function, stop: Function, isActive: Function, destroy: Function, setThreshold: Function }}
  */
@@ -147,6 +173,7 @@ export function initDetector({
   onStatusChange,
   threshold: initialThreshold = 50,
   getAppliedFilter = () => ({ mode: null, intensity: 0 }),
+  getMode = () => 'simpleDim',
 }) {
   let stream = null;
   let captureVideo = null;
@@ -164,6 +191,7 @@ export function initDetector({
   let sampleState = createSampleState();
   let lastRecommendation = null;
   let forceNextRecommendation = false;
+  let lastMode = null;
 
   function cleanup() {
     if (rafId) {
@@ -185,6 +213,7 @@ export function initDetector({
     sampleState = createSampleState();
     lastRecommendation = null;
     forceNextRecommendation = false;
+    lastMode = null;
     lastFrameTime = -1;
   }
 
@@ -302,37 +331,6 @@ export function initDetector({
     return totalLuminance / pixelCount;
   }
 
-  /**
-   * Given smoothed luminance and target, compute optimal filter recommendation.
-   * Returns null (no filter needed), or { mode, intensity }.
-   */
-  function computeRecommendation(smoothL, target) {
-    if (smoothL <= target) return null;
-
-    // Try Simple Dim first: perceived ≈ L × (1 - 0.95 × t/100)
-    const dimIntensity = Math.min(100, Math.round((1 - target / smoothL) / 0.95 * 100));
-    const dimPerceived = smoothL * (1 - 0.95 * dimIntensity / 100);
-
-    if (dimIntensity <= 100 && Math.abs(dimPerceived - target) < 3) {
-      return { mode: 'simpleDim', intensity: dimIntensity };
-    }
-
-    // Simple Dim can't reach target — compare with Dark Invert if L > 127.5
-    if (smoothL > 127.5) {
-      const invertIntensity = Math.min(100, Math.max(0,
-        Math.round((target - smoothL) / (255 - 2 * smoothL) * 100)
-      ));
-      const invertPerceived = smoothL + (255 - 2 * smoothL) * invertIntensity / 100;
-
-      if (Math.abs(invertPerceived - target) < Math.abs(dimPerceived - target)) {
-        return { mode: 'darkInvert', intensity: invertIntensity };
-      }
-    }
-
-    // Best effort: Simple Dim at max
-    return { mode: 'simpleDim', intensity: 100 };
-  }
-
   function tick() {
     if (!active || !captureVideo) return; // terminal — stops loop
 
@@ -355,8 +353,14 @@ export function initDetector({
     // Report smoothed luminance
     onStatusChange('active:' + Math.round(smoothLuminance));
 
-    // Compute optimal filter recommendation
-    let rec = computeRecommendation(smoothLuminance, threshold);
+    // Recommend an intensity for the user's mode; never switch modes
+    const mode = getMode() || 'simpleDim';
+    if (mode !== lastMode) {
+      forceNextRecommendation = true;
+      lastMode = mode;
+    }
+    const intensity = recommendIntensity(smoothLuminance, threshold, mode);
+    let rec = intensity > 0 ? { mode, intensity } : null;
 
     // Check if recommendation changed materially
     const modeChanged = (rec === null) !== (lastRecommendation === null) ||

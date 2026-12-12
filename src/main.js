@@ -1,5 +1,5 @@
 import { loadYouTubeAPI, loadVideo } from './player.js';
-import { extractVideoId, parseIntensityParam } from './utils/url.js';
+import { extractVideoId, parseIntensityParam, parseModeParam, buildShareParams } from './utils/url.js';
 import { INVALID_URL_MESSAGE, playerErrorMessage } from './utils/errors.js';
 import { initSettings } from './ui/settings.js';
 import { initPremiumHint } from './ui/premium-hint.js';
@@ -44,10 +44,10 @@ async function handleVideo(rawInput) {
   const url = new URL(window.location);
   url.searchParams.set('v', videoId);
   const current = settingsAPI ? settingsAPI.getSettings() : loadSettings();
-  if (current.intensity !== 50) {
-    url.searchParams.set('intensity', current.intensity);
-  }
-  history.replaceState(null, '', url);
+  url.search = buildShareParams(url.searchParams, current).toString();
+  try {
+    history.replaceState(null, '', url);
+  } catch {}
 }
 
 // Form submission
@@ -77,15 +77,37 @@ if (urlVideoId) {
   }
 }
 
-// Apply intensity from URL param if present and valid
+// Apply mode and intensity from URL params if present and valid
+const urlMode = parseModeParam(params.get('mode'));
 const urlIntensity = parseIntensityParam(params.get('intensity'));
-if (urlIntensity !== null) {
+if (urlMode !== null || urlIntensity !== null) {
   document.addEventListener('glareguard:playerready', () => {
-    if (settingsAPI) {
-      settingsAPI.setIntensity(urlIntensity);
-    }
+    if (!settingsAPI) return;
+    if (urlMode !== null) settingsAPI.setMode(urlMode);
+    if (urlIntensity !== null) settingsAPI.setIntensity(urlIntensity);
   }, { once: true });
 }
+
+// Keep the shareable URL in step with the user's settings. Debounced so rapid
+// slider moves don't trip the browser's replaceState rate limit.
+let urlSyncTimer = null;
+
+function syncShareURL() {
+  const url = new URL(window.location);
+  if (!url.searchParams.get('v')) return;
+  const current = settingsAPI ? settingsAPI.getSettings() : loadSettings();
+  const query = buildShareParams(url.searchParams, current).toString();
+  if (query === url.searchParams.toString()) return;
+  url.search = query;
+  try {
+    history.replaceState(null, '', url);
+  } catch {}
+}
+
+document.addEventListener('glareguard:settingschange', () => {
+  clearTimeout(urlSyncTimer);
+  urlSyncTimer = setTimeout(syncShareURL, 250);
+});
 
 // When YouTube loads a different video (end-screen click, autoplay, etc.),
 // update the app state so the user stays in GlareGuard.

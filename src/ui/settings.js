@@ -73,6 +73,7 @@ export function initSettings(container) {
     detector = initDetector({
       threshold: darknessToThreshold(settings.intensity),
       getAppliedFilter: getActiveFilter,
+      getMode: () => settings.mode,
       onFilterRecommend(rec) {
         // Detector controls intensity; always respect the user's chosen mode.
         // Slider value acts as a minimum floor — auto-detect can push higher
@@ -123,10 +124,14 @@ export function initSettings(container) {
     saveSettings(settings);
   }
 
+  function dispatchChange() {
+    document.dispatchEvent(new CustomEvent('glareguard:settingschange', { detail: { ...settings } }));
+  }
+
   function emitChange() {
     applyFilter(settings.mode, settings.intensity);
     saveSettings(settings);
-    document.dispatchEvent(new CustomEvent('glareguard:settingschange', { detail: { ...settings } }));
+    dispatchChange();
   }
 
   function updateSliderUI() {
@@ -145,6 +150,7 @@ export function initSettings(container) {
     if (settings.autoDetect && detector) {
       detector.setThreshold(darknessToThreshold(settings.intensity));
       saveSettings(settings);
+      dispatchChange();
     } else {
       emitChange();
     }
