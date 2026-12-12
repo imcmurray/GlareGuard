@@ -256,6 +256,66 @@ try {
     await page.context().close();
   }
 
+  // --- Shareable URL state: ?mode= on load, URL follows settings ---
+  {
+    const page = await newPage();
+    await page.goto(`${URL_ROOT}?v=${VID}&mode=nightRed`);
+    await page.waitForSelector('#player-wrapper iframe[data-fake-yt]');
+    await check('?mode=nightRed applied on load (button active + red filter on iframe)', async () => {
+      await page.waitForFunction(() => document.querySelector('.mode-btn[data-mode="nightRed"]')?.classList.contains('active'), null, { timeout: 3000 });
+      await page.waitForFunction(() => (document.querySelector('#player-wrapper iframe')?.style.filter || '').includes('#gg-night-red'), null, { timeout: 3000 });
+    });
+    await page.context().close();
+  }
+  {
+    const page = await newPage();
+    await page.goto(`${URL_ROOT}?v=${VID}&mode=bogus`);
+    await page.waitForSelector('#player-wrapper iframe[data-fake-yt]');
+    await check('?mode=bogus is ignored (Simple Dim stays active)', async () => {
+      await page.waitForTimeout(300);
+      assert(await page.locator('.mode-btn[data-mode="simpleDim"].active').count() === 1, 'simpleDim not active');
+    });
+    await page.context().close();
+  }
+  {
+    const page = await newPage();
+    await page.goto(`${URL_ROOT}?v=${VID}`);
+    await page.waitForSelector('#player-wrapper iframe[data-fake-yt]');
+    const setSlider = (v) => page.$eval('#intensity-slider', (el, val) => {
+      el.value = String(val); el.dispatchEvent(new Event('input', { bubbles: true }));
+    }, v);
+    const params = () => page.evaluate(() => Object.fromEntries(new URL(location).searchParams));
+
+    await page.click('.mode-btn[data-mode="nightGreen"]');
+    await setSlider(70);
+    await check('URL follows settings changes (mode=nightGreen, intensity=70, v kept)', async () => {
+      await page.waitForFunction(() => {
+        const p = new URL(location).searchParams;
+        return p.get('mode') === 'nightGreen' && p.get('intensity') === '70';
+      }, null, { timeout: 3000 }).catch(async () => { throw new Error(`params ${JSON.stringify(await params())}`); });
+      assert((await params()).v === VID, 'v param lost');
+    });
+
+    await page.click('.mode-btn[data-mode="simpleDim"]');
+    await setSlider(50);
+    await check('defaults (simpleDim, 50) are omitted from the URL', async () => {
+      await page.waitForFunction(() => {
+        const p = new URL(location).searchParams;
+        return !p.has('mode') && !p.has('intensity');
+      }, null, { timeout: 3000 }).catch(async () => { throw new Error(`params ${JSON.stringify(await params())}`); });
+    });
+
+    // Firefox throws SecurityError if replaceState is called >~100 times in 10s.
+    for (let i = 0; i < 250; i++) await setSlider(i % 100);
+    await setSlider(42);
+    await check('rapid slider input does not spam history.replaceState (no errors, URL settles)', async () => {
+      await page.waitForFunction(() => new URL(location).searchParams.get('intensity') === '42', null, { timeout: 3000 })
+        .catch(async () => { throw new Error(`params ${JSON.stringify(await params())}`); });
+      assert(page.__errors.length === 0, page.__errors.join(' | '));
+    });
+    await page.context().close();
+  }
+
   // --- Firefox Premium hint ---
   {
     const FF = 'Mozilla/5.0 (X11; Linux x86_64; rv:146.0) Gecko/20100101 Firefox/146.0';
