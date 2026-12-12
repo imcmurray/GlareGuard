@@ -66,6 +66,71 @@ export function estimateSourceLuminance(measured, mode, intensity) {
 }
 
 /**
+ * Fresh per-sample state for {@link stepSample}.
+ * @returns {{ smoothLuminance: number, cooldown: number, lastSeenFilter: { mode: string|null, intensity: number }|null }}
+ */
+export function createSampleState() {
+  return { smoothLuminance: -1, cooldown: 0, lastSeenFilter: null };
+}
+
+/**
+ * Advance the sampling pipeline by one new capture frame:
+ * filter-change cooldown -> measure -> filter compensation -> swing limit -> EMA.
+ * Pure apart from calling `measure`, which runs only when the frame is sampled.
+ *
+ * @param {ReturnType<typeof createSampleState>} state  previous state (not mutated)
+ * @param {{ mode: string|null, intensity: number }|null} applied  filter currently on the player
+ * @param {() => number|null} measure  returns the captured luma, or null if no usable frame
+ * @returns {{ state: ReturnType<typeof createSampleState>, result: 'cooldown'|'no-sample'|'skip'|'sample' }}
+ *   'cooldown'  - waiting for a filter change to reach the capture (measure not called)
+ *   'no-sample' - measure returned null
+ *   'skip'      - sample can't be compensated (e.g. darkInvert near 50%)
+ *   'sample'    - state.smoothLuminance was updated
+ */
+export function stepSample(state, applied, measure) {
+  const filter = applied || { mode: null, intensity: 0 };
+  const prev = state.lastSeenFilter;
+
+  // Detect filter changes from any source (detector, slider floor, mode
+  // switch) and wait out the propagation lag before trusting samples.
+  let cooldown = state.cooldown;
+  if (prev &&
+      (filter.mode !== prev.mode ||
+       Math.abs(filter.intensity - prev.intensity) > INTENSITY_CHANGE_TOLERANCE)) {
+    cooldown = Math.max(cooldown, FILTER_CHANGE_COOLDOWN);
+  }
+  const next = { ...state, lastSeenFilter: { mode: filter.mode, intensity: filter.intensity } };
+
+  if (cooldown > 0) {
+    next.cooldown = cooldown - 1;
+    return { state: next, result: 'cooldown' };
+  }
+  next.cooldown = 0;
+
+  const measured = measure();
+  if (measured === null) return { state: next, result: 'no-sample' };
+
+  // The capture includes our own filter, so invert it.
+  let luminance = estimateSourceLuminance(measured, filter.mode, filter.intensity);
+  if (luminance === null) return { state: next, result: 'skip' };
+
+  // Swing limit: at high intensity the inversion gain is large (20x for
+  // simpleDim, ~67x for nightRed), so capture noise yields big outliers.
+  // Clamp each sample to within MAX_SAMPLE_DELTA of the EMA (the first
+  // sample is unlimited). With ATTACK_ALPHA 0.15 this caps one frame's EMA
+  // move at ~6 luma units while still tracking real scene changes.
+  const smooth = state.smoothLuminance;
+  if (smooth >= 0) {
+    luminance = Math.min(smooth + MAX_SAMPLE_DELTA, Math.max(smooth - MAX_SAMPLE_DELTA, luminance));
+  }
+
+  // EMA with asymmetric attack/decay
+  const alpha = luminance > smooth ? ATTACK_ALPHA : DECAY_ALPHA;
+  next.smoothLuminance = smooth < 0 ? luminance : alpha * luminance + (1 - alpha) * smooth;
+  return { state: next, result: 'sample' };
+}
+
+/**
  * Initialize the brightness detector.
  * @param {{
  *   onFilterRecommend: Function,
@@ -91,14 +156,12 @@ export function initDetector({
   let active = false;
   let destroyed = false;
   let lastFrameTime = -1;
-  let cooldown = 0;
-  let lastSeenFilter = null;
 
   // Configurable target brightness
   let threshold = initialThreshold;
 
   // EMA state
-  let smoothLuminance = -1;
+  let sampleState = createSampleState();
   let lastRecommendation = null;
   let forceNextRecommendation = false;
 
@@ -119,12 +182,10 @@ export function initDetector({
     canvas = null;
     ctx = null;
     active = false;
-    smoothLuminance = -1;
+    sampleState = createSampleState();
     lastRecommendation = null;
     forceNextRecommendation = false;
     lastFrameTime = -1;
-    cooldown = 0;
-    lastSeenFilter = null;
   }
 
   /**
@@ -282,52 +343,14 @@ export function initDetector({
     }
     lastFrameTime = captureVideo.currentTime;
 
-    // Detect filter changes from any source (detector, slider floor, mode
-    // switch) and wait out the propagation lag before trusting samples.
-    const applied = getAppliedFilter() || { mode: null, intensity: 0 };
-    if (lastSeenFilter &&
-        (applied.mode !== lastSeenFilter.mode ||
-         Math.abs(applied.intensity - lastSeenFilter.intensity) > INTENSITY_CHANGE_TOLERANCE)) {
-      cooldown = Math.max(cooldown, FILTER_CHANGE_COOLDOWN);
-    }
-    lastSeenFilter = { mode: applied.mode, intensity: applied.intensity };
-
-    // Cooldown: skip sampling while CSS filter propagates through capture pipeline
-    if (cooldown > 0) {
-      cooldown--;
+    const step = stepSample(sampleState, getAppliedFilter(), sampleBrightness);
+    sampleState = step.state;
+    if (step.result !== 'sample') {
+      if (step.result === 'no-sample') onStatusChange('active:--');
       rafId = requestAnimationFrame(tick);
       return;
     }
-
-    const measured = sampleBrightness();
-    if (measured === null) {
-      onStatusChange('active:--');
-      rafId = requestAnimationFrame(tick);
-      return;
-    }
-
-    // Compensate for the filter currently applied (falsy => identity).
-    const f = getAppliedFilter() || { mode: null, intensity: 0 };
-    let luminance = estimateSourceLuminance(measured, f.mode, f.intensity);
-    if (luminance === null) {
-      // Not invertible (e.g. darkInvert near 50%): skip silently.
-      rafId = requestAnimationFrame(tick);
-      return;
-    }
-
-    // Swing limit: at high intensity the inversion gain is large (20x for
-    // simpleDim, ~67x for nightRed), so capture noise yields big outliers.
-    // Clamp each sample to within MAX_SAMPLE_DELTA of the EMA (the first
-    // sample is unlimited). With ATTACK_ALPHA 0.15 this caps one frame's EMA
-    // move at ~6 luma units while still tracking real scene changes.
-    if (smoothLuminance >= 0) {
-      luminance = Math.min(smoothLuminance + MAX_SAMPLE_DELTA,
-        Math.max(smoothLuminance - MAX_SAMPLE_DELTA, luminance));
-    }
-
-    // Update EMA with asymmetric attack/decay
-    const alpha = luminance > smoothLuminance ? ATTACK_ALPHA : DECAY_ALPHA;
-    smoothLuminance = smoothLuminance < 0 ? luminance : alpha * luminance + (1 - alpha) * smoothLuminance;
+    const smoothLuminance = sampleState.smoothLuminance;
 
     // Report smoothed luminance
     onStatusChange('active:' + Math.round(smoothLuminance));
@@ -352,7 +375,7 @@ export function initDetector({
         }
       }
       lastRecommendation = rec;
-      if (modeChanged) cooldown = MODE_CHANGE_COOLDOWN;
+      if (modeChanged) sampleState = { ...sampleState, cooldown: MODE_CHANGE_COOLDOWN };
       onFilterRecommend(rec);
     }
 
@@ -440,7 +463,7 @@ export function initDetector({
     start,
     stop,
     isActive() { return active; },
-    setThreshold(n) { threshold = n; forceNextRecommendation = true; cooldown = 0; },
+    setThreshold(n) { threshold = n; forceNextRecommendation = true; sampleState = { ...sampleState, cooldown: 0 }; },
     destroy() {
       destroyed = true;
       cleanup();
